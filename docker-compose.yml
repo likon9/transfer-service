@@ -1,0 +1,10 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: transfer-db
+    environment:
+      POSTGRES_DB: transfer_db
+      POSTGRES_USER: transfer_db
+      POSTGRES_PASSWORD: transfer_db
+    ports:
+      - "5433:5432"
