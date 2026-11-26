@@ -11,6 +11,7 @@ import pet.alexander.transfer_service.data.model.Transfer;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -58,4 +59,37 @@ public interface TransferRepository extends JpaRepository<Transfer, UUID> {
             @Param("from") Instant from,
             @Param("to") Instant to,
             Pageable pageable);
+
+    @Query(value = """
+        SELECT TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS stat_date,
+               COUNT(*) AS total_count,
+               COUNT(*) FILTER (WHERE status = 'COMPLETED') AS completed_count,
+               COUNT(*) FILTER (WHERE status = 'FAILED') AS failed_count,
+               COALESCE(SUM(amount) FILTER (WHERE status = 'COMPLETED'), 0) AS completed_amount,
+               COALESCE(SUM(fee) FILTER (WHERE status = 'COMPLETED'), 0) AS total_fee
+        FROM transfers
+        WHERE created_at >= :fromTs AND created_at < :toTs
+        GROUP BY stat_date
+        ORDER BY stat_date
+        """, nativeQuery = true)
+    List<Object[]> findDailyStats(@Param("fromTs") Instant fromTs, @Param("toTs") Instant toTs);
+
+    @Query(value = """
+        SELECT TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS stat_date,
+               COUNT(*) AS total_count,
+               COUNT(*) FILTER (WHERE status = 'COMPLETED') AS completed_count,
+               COUNT(*) FILTER (WHERE status = 'FAILED') AS failed_count,
+               COALESCE(SUM(amount) FILTER (WHERE status = 'COMPLETED'), 0) AS completed_amount,
+               COALESCE(SUM(fee) FILTER (WHERE status = 'COMPLETED'), 0) AS total_fee
+        FROM transfers
+        WHERE created_at >= :fromTs AND created_at < :toTs
+          AND (from_account_id = :accountId OR to_account_id = :accountId)
+        GROUP BY stat_date
+        ORDER BY stat_date
+        """, nativeQuery = true)
+    List<Object[]> findDailyStatsByAccount(@Param("fromTs") Instant fromTs,
+                                           @Param("toTs") Instant toTs,
+                                           @Param("accountId") UUID accountId);
+
+    List<Transfer> findByStatusAndUpdatedAtBefore(TransferStatus status, Instant before);
 }

@@ -12,9 +12,7 @@ import pet.alexander.transfer_service.data.constant.TransferStatus;
 import pet.alexander.transfer_service.data.model.Transfer;
 import pet.alexander.transfer_service.data.model.TransferLimit;
 import pet.alexander.transfer_service.dto.request.*;
-import pet.alexander.transfer_service.dto.response.CreateTransferResult;
-import pet.alexander.transfer_service.dto.response.PageResponseDto;
-import pet.alexander.transfer_service.dto.response.TransferResponseDto;
+import pet.alexander.transfer_service.dto.response.*;
 import pet.alexander.transfer_service.exception.service.*;
 import pet.alexander.transfer_service.mapper.TransferMapper;
 import pet.alexander.transfer_service.repository.TransferLimitRepository;
@@ -30,6 +28,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
@@ -187,14 +186,106 @@ public class TransferServiceImpl implements TransferService {
         return PageResponseDto.from(result.map(transferMapper::toResponse));
     }
 
-    // компенсация: возвращаем списание отправителю
+    @Override
+    @Transactional(readOnly = true)
+    public StatsResponseDto getStats(StatsRequestDto request) {
+
+        LocalDate from = request.from();
+        LocalDate to = request.to();
+
+        if (from.isAfter(to)) {
+            throw new IllegalArgumentException("from must not be after to");
+        }
+        if (ChronoUnit.DAYS.between(from, to) + 1 > 92) {
+            throw new IllegalArgumentException("period must not exceed 92 days");
+        }
+
+        Instant fromTs = from.atStartOfDay().toInstant(ZoneOffset.UTC);
+        Instant toTs = to.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC);
+
+        List<Object[]> rows = request.accountId() == null
+                ? transferRepository.findDailyStats(fromTs, toTs)
+                : transferRepository.findDailyStatsByAccount(fromTs, toTs, request.accountId());
+
+        List<DailyStatsDto> items = rows.stream().map(this::toDaily).toList();
+
+        StatsTotalsDto totals = new StatsTotalsDto(
+                items.stream().mapToLong(DailyStatsDto::totalCount).sum(),
+                items.stream().mapToLong(DailyStatsDto::completedCount).sum(),
+                items.stream().mapToLong(DailyStatsDto::failedCount).sum(),
+                items.stream().map(DailyStatsDto::completedAmount).reduce(BigDecimal.ZERO, BigDecimal::add),
+                items.stream().map(DailyStatsDto::totalFee).reduce(BigDecimal.ZERO, BigDecimal::add));
+
+        return new StatsResponseDto(from, to, items, totals);
+    }
+
+    @Override
+    public TransferResponseDto retryTransfer(UUID transferId) {
+
+        Transfer transfer = transferRepository.findById(transferId)
+                .orElseThrow(() -> new TransferNotFoundException(transferId));
+
+        if (transfer.getStatus() != TransferStatus.FAILED
+                || !"ACCOUNTS_UNAVAILABLE".equals(transfer.getFailureCode())) {
+            throw new InvalidTransferStateException(transferId, transfer.getStatus());
+        }
+
+        // из базы суммы приходят с 4 знаками, а Accounts принимает не больше 2
+        BigDecimal amount = transfer.getAmount().setScale(2, RoundingMode.HALF_UP);
+        BigDecimal fee = transfer.getFee().setScale(2, RoundingMode.HALF_UP);
+
+        transfer.setStatus(TransferStatus.PENDING);
+        transfer.setFailureCode(null);
+        transfer.setFailureReason(null);
+        transfer = transferRepository.save(transfer);
+
+        // списание: сумма + комиссия
+        try {
+            accountsClient.debit(transfer.getFromAccountId(), new OperationRequestDto(
+                    transfer.getTransferId(), amount.add(fee),
+                    transfer.getCurrency(), transfer.getDescription()));
+        } catch (AccountsRejectedException e) {
+            return failed(transfer, e.getCode(), e.getMessage()).transfer();
+        } catch (AccountsUnavailableException e) {
+            return failed(transfer, "ACCOUNTS_UNAVAILABLE", e.getMessage()).transfer();
+        }
+        transfer.setStatus(TransferStatus.DEBITED);
+        transfer = transferRepository.save(transfer);
+
+        // зачисление: только сумма
+        try {
+            accountsClient.credit(transfer.getToAccountId(), new OperationRequestDto(
+                    transfer.getTransferId(), amount,
+                    transfer.getCurrency(), transfer.getDescription()));
+        } catch (AccountsRejectedException | AccountsUnavailableException e) {
+            String code = e instanceof AccountsRejectedException r ? r.getCode() : "ACCOUNTS_UNAVAILABLE";
+            return compensate(transfer, code, e.getMessage()).transfer();
+        }
+
+        transfer.setStatus(TransferStatus.COMPLETED);
+        transfer = transferRepository.save(transfer);
+        return transferMapper.toResponse(transfer);
+    }
+
+    private DailyStatsDto toDaily(Object[] r) {
+        return new DailyStatsDto(
+                LocalDate.parse((String) r[0]),
+                ((Number) r[1]).longValue(),
+                ((Number) r[2]).longValue(),
+                ((Number) r[3]).longValue(),
+                new BigDecimal(r[4].toString()),
+                new BigDecimal(r[5].toString()));
+    }
+
     private CreateTransferResult compensate(Transfer transfer, String code, String reason) {
         try {
             accountsClient.reverse(transfer.getFromAccountId(), new ReverseRequestDto(
                     transfer.getTransferId(), "DEBIT", "Credit step failed: " + code));
-            return failed(transfer, code, reason);
+
+            String finalCode = "ACCOUNTS_UNAVAILABLE".equals(code) ? "CREDIT_UNAVAILABLE" : code;
+            return failed(transfer, finalCode, reason);
+
         } catch (AccountsRejectedException | AccountsUnavailableException e) {
-            // компенсация не удалась: перевод остаётся DEBITED, его позже дозавершит планировщик
             transfer.setFailureCode("REVERSAL_FAILED");
             transfer.setFailureReason("Credit failed (" + code + "), reversal failed: " + e.getMessage());
             transfer = transferRepository.save(transfer);
