@@ -30,7 +30,9 @@ public class AccountsClient {
         return post(accountId, "credit", request);
     }
 
-    // для reverse нужен отдельный DTO запроса (transferId, operationType, reason)
+    public OperationResponseDto reverse(UUID accountId, ReverseRequestDto request) {
+        return post(accountId, "reverse", request);
+    }
 
     private OperationResponseDto post(UUID accountId, String operation, Object body) {
         try {
@@ -40,7 +42,7 @@ public class AccountsClient {
                     .body(body)
                     .retrieve()
                     .body(OperationResponseDto.class);
-        } catch (HttpClientErrorException e) {          // 4xx: бизнес-отказ Accounts
+        } catch (HttpClientErrorException e) {
             ErrorResponseDto error = e.getResponseBodyAs(ErrorResponseDto.class);
             String code = error != null ? error.code() : "ACCOUNTS_ERROR";
             String message = error != null ? error.errorMessage() : e.getMessage();
@@ -48,9 +50,5 @@ public class AccountsClient {
         } catch (HttpServerErrorException | ResourceAccessException e) {  // 5xx, таймаут, нет связи
             throw new AccountsUnavailableException(e);
         }
-    }
-
-    public OperationResponseDto reverse(UUID accountId, ReverseRequestDto request) {
-        return post(accountId, "reverse", request);
     }
 }

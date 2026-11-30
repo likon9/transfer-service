@@ -57,7 +57,6 @@ public class TransferServiceImpl implements TransferService {
             throw new IllegalArgumentException("Idempotency-Key must be 1-64 characters");
         }
 
-        // 1. идемпотентность
         String requestHash = hash(request);
         Optional<Transfer> existing = transferRepository.findByIdempotencyKey(idempotencyKey);
         if (existing.isPresent()) {
@@ -71,7 +70,6 @@ public class TransferServiceImpl implements TransferService {
             return new CreateTransferResult(transferMapper.toResponse(transfer), false);
         }
 
-        // 2. локальные проверки: без записи в БД, отказ 4xx
         if (request.fromAccountId().equals(request.toAccountId())) {
             throw new SameAccountException(request.fromAccountId());
         }
@@ -79,7 +77,7 @@ public class TransferServiceImpl implements TransferService {
         BigDecimal fee = feeService.calculate(
                 new FeeCalculationRequestDto(request.amount(), request.currency())).fee();
 
-        // 3. сохраняем перевод в PENDING
+
         Transfer transfer = Transfer.builder()
                 .fromAccountId(request.fromAccountId())
                 .toAccountId(request.toAccountId())
@@ -94,11 +92,9 @@ public class TransferServiceImpl implements TransferService {
         try {
             transfer = transferRepository.save(transfer);
         } catch (DataIntegrityViolationException e) {
-            // параллельный запрос с тем же ключом успел раньше (UNIQUE на idempotency_key)
             throw new RequestInProgressException(idempotencyKey);
         }
 
-        // 4. списание у отправителя: сумма + комиссия
         try {
             accountsClient.debit(transfer.getFromAccountId(), new OperationRequestDto(
                     transfer.getTransferId(), request.amount().add(fee),
@@ -230,7 +226,6 @@ public class TransferServiceImpl implements TransferService {
             throw new InvalidTransferStateException(transferId, transfer.getStatus());
         }
 
-        // из базы суммы приходят с 4 знаками, а Accounts принимает не больше 2
         BigDecimal amount = transfer.getAmount().setScale(2, RoundingMode.HALF_UP);
         BigDecimal fee = transfer.getFee().setScale(2, RoundingMode.HALF_UP);
 
@@ -239,7 +234,6 @@ public class TransferServiceImpl implements TransferService {
         transfer.setFailureReason(null);
         transfer = transferRepository.save(transfer);
 
-        // списание: сумма + комиссия
         try {
             accountsClient.debit(transfer.getFromAccountId(), new OperationRequestDto(
                     transfer.getTransferId(), amount.add(fee),
@@ -252,7 +246,6 @@ public class TransferServiceImpl implements TransferService {
         transfer.setStatus(TransferStatus.DEBITED);
         transfer = transferRepository.save(transfer);
 
-        // зачисление: только сумма
         try {
             accountsClient.credit(transfer.getToAccountId(), new OperationRequestDto(
                     transfer.getTransferId(), amount,
@@ -323,13 +316,6 @@ public class TransferServiceImpl implements TransferService {
         }
     }
 
-    // 0.5% от суммы, не меньше 0.10 и не больше 5.00
-    private BigDecimal calculateFee(BigDecimal amount) {
-        BigDecimal fee = amount.multiply(FEE_RATE).setScale(2, RoundingMode.HALF_UP);
-        return fee.max(MIN_FEE).min(MAX_FEE);
-    }
-
-    // SHA-256 от значимых полей запроса: нужен, чтобы отличить повтор от другого запроса с тем же ключом
     private String hash(CreateTransferRequestDto r) {
         String raw = r.fromAccountId() + "|" + r.toAccountId() + "|"
                 + r.amount().stripTrailingZeros().toPlainString() + "|"
