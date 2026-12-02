@@ -1,0 +1,1 @@
+CREATE INDEX idx_transfers_from_account_created ON transfers(from_account_id, created_at DESC);

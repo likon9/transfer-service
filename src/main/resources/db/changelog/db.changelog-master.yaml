@@ -1,0 +1,26 @@
+databaseChangeLog:
+  - changeSet:
+      id: 001-create-transfers
+      author: aliaksandr
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/001_create_transfers.sql
+  - changeSet:
+      id: 002-create-transfer-limits
+      author: aliaksandr
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/002_create_transfer_limits.sql
+  - changeSet:
+      id: 003-create-indexes
+      author: aliaksandr
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/003_create_indexes.sql
+  - changeSet:
+      id: 004-seed-dev-data
+      author: aliaksandr
+      context: dev
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/004_seed_dev_data.sql
