@@ -1,5 +1,8 @@
 package pet.alexander.transfer_service.client;
 
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
+import io.github.resilience4j.retry.annotation.Retry;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -22,14 +25,20 @@ public class AccountsClient {
 
     private final RestClient accountsRestClient;
 
+    @Retry(name = "accounts", fallbackMethod = "circuitOpen")
+    @CircuitBreaker(name = "accounts")
     public OperationResponseDto debit(UUID accountId, OperationRequestDto request) {
         return post(accountId, "debit", request);
     }
 
+    @Retry(name = "accounts", fallbackMethod = "circuitOpen")
+    @CircuitBreaker(name = "accounts")
     public OperationResponseDto credit(UUID accountId, OperationRequestDto request) {
         return post(accountId, "credit", request);
     }
 
+    @Retry(name = "accounts", fallbackMethod = "circuitOpenReverse")
+    @CircuitBreaker(name = "accounts")
     public OperationResponseDto reverse(UUID accountId, ReverseRequestDto request) {
         return post(accountId, "reverse", request);
     }
@@ -50,5 +59,19 @@ public class AccountsClient {
         } catch (HttpServerErrorException | ResourceAccessException e) {  // 5xx, таймаут, нет связи
             throw new AccountsUnavailableException(e);
         }
+    }
+
+    private OperationResponseDto circuitOpen(
+            UUID accountId,
+            OperationRequestDto request,
+            CallNotPermittedException e) {
+        throw new AccountsUnavailableException(e);
+    }
+
+    private OperationResponseDto circuitOpenReverse(
+            UUID accountId,
+            ReverseRequestDto request,
+            CallNotPermittedException e) {
+        throw new AccountsUnavailableException(e);
     }
 }

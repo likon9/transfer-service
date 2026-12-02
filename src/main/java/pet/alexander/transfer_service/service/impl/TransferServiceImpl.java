@@ -107,7 +107,6 @@ public class TransferServiceImpl implements TransferService {
         transfer.setStatus(TransferStatus.DEBITED);
         transfer = transferRepository.save(transfer);
 
-        // 5. зачисление получателю
         try {
             accountsClient.credit(transfer.getToAccountId(), new OperationRequestDto(
                     transfer.getTransferId(), request.amount(),
